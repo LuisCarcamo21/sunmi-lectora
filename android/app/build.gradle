@@ -105,6 +105,9 @@ android {
 }
 
 dependencies {
+    // Librerías locales de Sunmi (PayLib .aar, etc.)
+    implementation fileTree(dir: "libs", include: ["*.aar", "*.jar"])
+
     // The version of react-native is set by the React Native Gradle Plugin
     implementation("com.facebook.react:react-android")
 
