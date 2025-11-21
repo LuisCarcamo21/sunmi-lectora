@@ -335,19 +335,43 @@ public class SunmiCardModule extends ReactContextBaseJavaModule {
             }
 
             try {
-                String pan = lastIcPan;
-                if (pan == null || pan.isEmpty()) {
-                    Log.i(TAG, "EMV onTransResult: lastIcPan vacío, intentando TLVs 57/5A...");
-                    pan = tryGetEmvPan();
+                // 1) Intentar obtener datos seguros de cuenta (SRED): PAN enmascarado + PAN/Track2 cifrados
+                AccountSecResult sec = tryGetAccountSecData();
+
+                // PAN enmascarado preferente: viene de SRED (panMask) o, en su defecto,
+                // del cardNo que entrega onConfirmCardNo (que también puede venir enmascarado).
+                String panMasked = "";
+                if (sec != null && sec.panMasked != null) {
+                    panMasked = sec.panMasked;
+                } else if (lastIcPan != null) {
+                    panMasked = lastIcPan;
                 }
-                if (pan == null) {
-                    pan = "";
+
+                // 2) PAN "claro" sólo se intentará obtener cuando SRED esté desactivado.
+                //    Si SRED está ON, getTlv(5A/57) no devolverá datos sensibles.
+                String panPlain = "";
+                if (sec == null || (sec.panEnc5A == null && sec.track2Enc57 == null)) {
+                    Log.i(TAG, "EMV onTransResult: sin datos cifrados (probable SRED OFF), intentando TLVs 57/5A...");
+                    String fromTlv = tryGetEmvPan();
+                    if (fromTlv != null && !fromTlv.isEmpty()) {
+                        panPlain = fromTlv;
+                    }
                 }
-                Log.i(TAG, "EMV onTransResult: PAN final=" + pan);
+
+                Log.i(TAG, "EMV onTransResult: panMasked=" + panMasked
+                        + " panPlain=" + panPlain
+                        + " panEnc5A=" + (sec != null ? sec.panEnc5A : "null")
+                        + " track2Enc57=" + (sec != null ? sec.track2Enc57 : "null"));
 
                 WritableMap result = Arguments.createMap();
                 result.putString("type", "IC");
-                result.putString("pan", pan);
+                // Campo histórico: PAN "claro" (puede venir vacío si SRED está activo)
+                result.putString("pan", panPlain != null ? panPlain : "");
+                // Nuevos campos seguros:
+                result.putString("panMasked", panMasked != null ? panMasked : "");
+                result.putString("panEnc5A", sec != null && sec.panEnc5A != null ? sec.panEnc5A : "");
+                result.putString("track2Enc57", sec != null && sec.track2Enc57 != null ? sec.track2Enc57 : "");
+
                 result.putString("atr", lastIcAtr != null ? lastIcAtr : "");
                 result.putInt("cardType", lastIcCardType != 0 ? lastIcCardType : AidlConstantsV2.CardType.IC.getValue());
                 result.putInt("emvResultCode", code);
@@ -595,5 +619,69 @@ public class SunmiCardModule extends ReactContextBaseJavaModule {
             return '=';
         }
         return 'F';
+    }
+
+    /**
+     * Contenedor simple para los datos de cuenta protegidos por SRED.
+     */
+    private static class AccountSecResult {
+        final String panMasked;
+        final String panEnc5A;
+        final String track2Enc57;
+
+        AccountSecResult(String panMasked, String panEnc5A, String track2Enc57) {
+            this.panMasked = panMasked;
+            this.panEnc5A = panEnc5A;
+            this.track2Enc57 = track2Enc57;
+        }
+    }
+
+    /**
+     * Intenta leer los datos de cuenta protegidos desde el kernel EMV usando
+     * EMVOptV2.getAccountSecData(), como recomienda la documentación de Sunmi:
+     *
+     *  - panMask: PAN enmascarado (seguro para UI/logs).
+     *  - 5AEnc: PAN cifrado (tag 5A).
+     *  - 57Enc: Track2 cifrado (tag 57).
+     *
+     * Requiere que se haya llamado antes a EMVOptV2.setAccountDataSecParam().
+     */
+    private AccountSecResult tryGetAccountSecData() {
+        if (emvOptV2 == null) {
+            emvOptV2 = SunmiCardManager.getInstance().getEmvOptV2();
+        }
+        if (emvOptV2 == null) {
+            Log.e(TAG, "tryGetAccountSecData: emvOptV2 es null");
+            return null;
+        }
+        try {
+            String[] tags = new String[]{"5A", "57"};
+            Bundle out = new Bundle();
+            int r = emvOptV2.getAccountSecData(
+                    AidlConstantsV2.EMV.TLVOpCode.OP_NORMAL,
+                    tags,
+                    out
+            );
+            Log.i(TAG, "tryGetAccountSecData: getAccountSecData result=" + r);
+            if (r < 0) {
+                return null;
+            }
+
+            String panMask = out.getString("panMask");
+            String enc5A = out.getString("5AEnc");
+            String enc57 = out.getString("57Enc");
+
+            Log.i(TAG, "tryGetAccountSecData: panMask=" + panMask
+                    + " 5AEnc=" + enc5A
+                    + " 57Enc=" + enc57);
+
+            if (panMask == null && enc5A == null && enc57 == null) {
+                return null;
+            }
+            return new AccountSecResult(panMask, enc5A, enc57);
+        } catch (Exception e) {
+            Log.e(TAG, "tryGetAccountSecData: excepción en getAccountSecData", e);
+            return null;
+        }
     }
 }

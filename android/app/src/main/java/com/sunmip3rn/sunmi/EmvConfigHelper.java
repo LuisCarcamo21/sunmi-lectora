@@ -39,6 +39,10 @@ public final class EmvConfigHelper {
             initKey(securityOptV2);
             initAidAndRid(emvOptV2);
             setTerminalParam(emvOptV2, config);
+            // Configurar parámetros de seguridad de datos de cuenta (SRED):
+            // - PAN/Track2 cifrados usando la TDK (índice 14)
+            // - PAN enmascarado según encMaskStart/encMaskEnd
+            configureAccountSecParam(emvOptV2);
             initialized = true;
             Log.i(TAG, "initEmvIfNeeded: EMV inicializado");
         } catch (Exception e) {
@@ -48,10 +52,10 @@ public final class EmvConfigHelper {
 
     private static Map<String, String> getConfigChina() {
         Map<String, String> map = new HashMap<>();
-        map.put("countryCode", "0156");
+        map.put("countryCode", "0340");
         map.put("capability", "E0F8C8");
-        map.put("5F2A", "0156");
-        map.put("5F36", "00");
+        map.put("5F2A", "0340");
+        map.put("5F36", "02");
         return map;
     }
 
@@ -161,12 +165,53 @@ public final class EmvConfigHelper {
     private static void setTerminalParam(EMVOptV2 emvOptV2, Map<String, String> map) {
         try {
             EmvTermParamV2 emvTermParam = new EmvTermParamV2();
+            // País y moneda del terminal (por defecto China, debe adaptarse a tu país/banco).
             emvTermParam.countryCode = map.get("countryCode");
             emvTermParam.capability = map.get("capability");
             int result = emvOptV2.setTerminalParam(emvTermParam);
             Log.i(TAG, "setTerminalParam result: " + result);
         } catch (Exception e) {
             Log.e(TAG, "setTerminalParam fail", e);
+        }
+    }
+
+    /**
+     * Configura la política de seguridad de datos de cuenta (SRED) para EMV.
+     *
+     * Usa setAccountDataSecParam() tal como describe la documentación de Sunmi:
+     *   - encKeySystem: sistema de claves (SEC_MKSK)
+     *   - encKeyIndex: índice de TDK (aquí reutilizamos el 14 que se carga en initKey())
+     *   - encMode: modo de cifrado (CBC)
+     *   - encIv: IV (vector de inicialización)
+     *   - encMaskStart / encMaskEnd / encMaskWord: enmascarado del PAN
+     *   - sred: true para habilitar SRED (no devuelve PAN claro en TLVs, sólo datos seguros)
+     */
+    private static void configureAccountSecParam(EMVOptV2 emvOptV2) {
+        try {
+            android.os.Bundle bundle = new android.os.Bundle();
+            // Sistema de claves: MK/SK
+            bundle.putInt("encKeySystem", AidlConstantsV2.Security.SEC_MKSK);
+            // Índice de la TDK que configuramos en initKey() (KEY_TYPE_TDK con index 14)
+            bundle.putInt("encKeyIndex", 14);
+            // Modo de cifrado
+            bundle.putInt("encMode", AidlConstantsV2.Security.DATA_MODE_CBC);
+            // IV de 16 bytes en cero (ejemplo); el banco puede requerir otro valor.
+            bundle.putByteArray("encIv", new byte[16]);
+            // Cómo se enmascara el PAN (por ejemplo, mostrar 6 primeros y 4 últimos dígitos)
+            bundle.putInt("encMaskStart", 6);
+            bundle.putInt("encMaskEnd", 4);
+            bundle.putChar("encMaskWord", '*');
+            // IMPORTANTE:
+            // Por ahora NO activamos SRED a nivel de SDK de pago porque en algunos
+            // firmwares hace que checkCard() devuelva -30001 directamente.
+            // Dejamos sred en false; más adelante, cuando el adquirente/Sunmi
+            // proporcionen el perfil definitivo, se puede cambiar a true.
+            bundle.putBoolean("sred", false);
+
+            int code = emvOptV2.setAccountDataSecParam(bundle);
+            Log.i(TAG, "configureAccountSecParam / setAccountDataSecParam result: " + code);
+        } catch (Exception e) {
+            Log.e(TAG, "configureAccountSecParam fail", e);
         }
     }
 
